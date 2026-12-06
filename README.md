@@ -68,7 +68,7 @@ TEST_DATABASE_URL='postgres://wallet:wallet-local@127.0.0.1:54329/wallet?sslmode
 
 Use a disposable PostgreSQL database with a role that can create schemas. The integration suite creates and drops its own randomly named schema. With `TEST_DATABASE_URL` set, a connection or permission failure fails the test. Coverage includes simultaneous duplicate requests, concurrent overspend, opposite-direction transfers, exact-balance transfer, bounds, reuse of a failed key, rollback after a debit, and replay after reopening the service's database pool.
 
-HTTP handler tests passed under the race detector. The Go build, vet, and Compose configuration checks passed. Live PostgreSQL and the curl smoke check remain unverified in the development sandbox, which blocked native PostgreSQL shared memory and Docker socket access.
+Docker Compose built and started the API and PostgreSQL 17 locally. The full Go test suite passed under the race detector, including the PostgreSQL integration test. The curl smoke check passed and confirmed balances of 70,000 and 80,000 paise after the rejected overspend. Recovery coverage verifies durable balances and receipts after reopening the application's database pool. Crash recovery for the API process or database remains untested.
 
 ## Optional $0 demo deployment
 
