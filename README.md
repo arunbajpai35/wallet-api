@@ -2,6 +2,52 @@
 
 A Go HTTP API backed by PostgreSQL for creating accounts, depositing test funds, transferring funds, and reading balances. All amounts are integer paise.
 
+## Live demo
+
+The API runs in Singapore on Render Free (Docker) with Neon Free PostgreSQL. The first request after inactivity can take about a minute. [API base URL](https://wallet-api-110t.onrender.com) · [Health check](https://wallet-api-110t.onrender.com/health)
+
+From this checkout, run the smoke test with `curl`, `jq`, and `uuidgen` installed. It creates two synthetic accounts funded with test paise.
+
+```sh
+BASE_URL=https://wallet-api-110t.onrender.com ./scripts/smoke.sh
+```
+
+The hosted smoke test passed on commit `94e2b0f`. The transfer replay returned the original receipt, and a rejected overspend left the balances at 70,000 and 80,000 paise.
+
+### Hosted HTTP checks and latency
+
+Run the portable HTTP suite and report measured client latency with this command. Add `WALLET_UPDATE_README=1` before `go test` to refresh the table below after a successful run against the public demo.
+
+```sh
+WALLET_TEST_URL=https://wallet-api-110t.onrender.com go test -count=1 -v -run '^TestHostedWallet$'
+```
+
+The suite creates fresh synthetic accounts and uses at most four concurrent requests for correctness checks. It covers validation, insufficient funds, exact-balance transfers, concurrent overspending, and duplicate deposits and transfers. Set `WALLET_TEST_CEILING=1` to also fund an isolated synthetic account up to the balance ceiling and verify that further credits fail. Injected database errors and rollback, pool reopen, and simulated 503 responses require the local tests.
+
+To run the local suite first, then all hosted HTTP checks and refresh this README with the observed timings, run from the repository root.
+
+```sh
+docker compose up -d --wait db && \
+  TEST_DATABASE_URL='postgres://wallet:wallet-local@127.0.0.1:54329/wallet?sslmode=disable' \
+  go test -race -count=1 -v ./... && \
+  WALLET_TEST_URL=https://wallet-api-110t.onrender.com WALLET_TEST_CEILING=1 WALLET_UPDATE_README=1 \
+  go test -count=1 -v -run '^TestHostedWallet$'
+```
+
+<!-- hosted-metrics:start -->
+
+Measured 2026-12-06 19:45 UTC against https://wallet-api-110t.onrender.com. A single Go client reused connections and read each response body fully. Each endpoint used one initial observation plus 20 warm sequential requests. p50 and p95 use nearest rank. Timings include network round trips and any connection setup. Health ran first. The service's idle state was unknown.
+
+| Endpoint | First observed | Warm p50 | Warm p95 |
+| --- | ---: | ---: | ---: |
+| `GET /health` | 137.1 ms | 58.2 ms | 62.1 ms |
+| `POST /accounts` | 877.0 ms | 60.5 ms | 326.2 ms |
+| `GET /accounts/{id}/balance` | 63.2 ms | 60.5 ms | 319.8 ms |
+| `POST /accounts/{id}/deposits` | 85.2 ms | 67.9 ms | 71.9 ms |
+| `POST /transfers` | 76.8 ms | 69.1 ms | 79.5 ms |
+
+<!-- hosted-metrics:end -->
+
 ## Run locally
 
 Docker Compose starts the API and PostgreSQL.
@@ -70,7 +116,7 @@ Use a disposable PostgreSQL database with a role that can create schemas. The in
 
 Docker Compose built and started the API and PostgreSQL 17 locally. The full Go test suite passed under the race detector, including the PostgreSQL integration test. The curl smoke check passed and confirmed balances of 70,000 and 80,000 paise after the rejected overspend. Recovery coverage verifies durable balances and receipts after reopening the application's database pool. Crash recovery for the API process or database remains untested.
 
-## Optional $0 demo deployment
+## Deploy your own $0 demo
 
 1. Create a [Neon Free project](https://neon.com/pricing). Copy the direct connection string with TLS enabled and retain its SSL and channel binding parameters. Use a dedicated database for the demo.
 2. Create a [Render Free web service](https://render.com/docs/free) from this repository and choose Docker. Set `DATABASE_URL` as a secret environment variable in Render. Render supplies `PORT`. Use `/health` as the health check and the included `onrender.com` URL.

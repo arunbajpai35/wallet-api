@@ -92,11 +92,57 @@ func TestPostgresWallet(t *testing.T) {
 	pool := open()
 	defer pool.Close()
 	handler := routes(pool)
+	wallet := checkWalletHTTP(t, handler, 16, 20)
+	a, b := wallet.sender, wallet.receiver
+
+	checkWalletCeiling(t, handler)
+
+	// Reject the credit after the sender update, in this test schema only.
+	_, err = pool.Exec(ctx, `CREATE FUNCTION reject_credit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'integration test failure after debit'; END $$;
+		CREATE TRIGGER fail_credit BEFORE UPDATE ON accounts FOR EACH ROW
+		WHEN (new.balance_paise > old.balance_paise) EXECUTE FUNCTION reject_credit();`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollbackKey := newKey(t)
+	rollbackBody := transferJSON(a, b, 17)
+	expectResponse(t, call(handler, "POST", "/transfers", rollbackBody, rollbackKey), 500, "internal_error")
+	requireBalance(t, handler, a, 93)
+	requireBalance(t, handler, b, 107)
+	if _, err := pool.Exec(ctx, "DROP TRIGGER fail_credit ON accounts"); err != nil {
+		t.Fatal(err)
+	}
+	// Send the operation, discard its body, then retry from a fresh app pool.
+	expectResponse(t, call(handler, "POST", "/transfers", rollbackBody, rollbackKey), 200, "")
+	pool.Close()
+	reopened := open()
+	defer reopened.Close()
+	handler = routes(reopened)
+	requireBalance(t, handler, a, 76)
+	requireBalance(t, handler, b, 124)
+	replayed := call(handler, "POST", "/transfers", transferJSON(a, b, 100), wallet.transferKey)
+	expectResponse(t, replayed, 200, "")
+	if replayed.Body.String() != wallet.originalReceipt {
+		t.Fatal("restart changed the original transfer receipt")
+	}
+	expectResponse(t, call(handler, "POST", "/transfers", rollbackBody, rollbackKey), 200, "")
+	requireBalance(t, handler, a, 76)
+	requireBalance(t, handler, b, 124)
+}
+
+type walletFixture struct {
+	sender, receiver, transferKey, originalReceipt string
+}
+
+func checkWalletHTTP(t *testing.T, handler http.Handler, duplicateCount, oppositeCount int) walletFixture {
+	t.Helper()
 	expectResponse(t, call(handler, "GET", "/health", ""), 200, "")
 	a, b := create(t, handler), create(t, handler)
-	expectResponse(t, call(handler, "GET", "/accounts/"+testID+"/balance", ""), 404, "account_not_found")
+	missing := newKey(t)
+	expectResponse(t, call(handler, "GET", "/accounts/"+missing+"/balance", ""), 404, "account_not_found")
 	depositKey, transferKey := newKey(t), newKey(t)
-	expectResponse(t, deposit(handler, testID, newKey(t), 1), 404, "account_not_found")
+	expectResponse(t, deposit(handler, missing, newKey(t), 1), 404, "account_not_found")
 	failed := call(handler, "POST", "/transfers", transferJSON(a, b, 100), transferKey)
 	expectResponse(t, failed, 409, "insufficient_funds")
 	requireBalance(t, handler, a, 0)
@@ -104,7 +150,7 @@ func TestPostgresWallet(t *testing.T) {
 
 	first := deposit(handler, a, depositKey, 100)
 	expectResponse(t, first, 200, "")
-	expectResponse(t, call(handler, "POST", "/transfers", transferJSON(a, testID, 100), newKey(t)), 404, "account_not_found")
+	expectResponse(t, call(handler, "POST", "/transfers", transferJSON(a, missing, 100), newKey(t)), 404, "account_not_found")
 	requireBalance(t, handler, a, 100)
 	transfer := call(handler, "POST", "/transfers", transferJSON(a, b, 100), transferKey)
 	expectResponse(t, transfer, 200, "")
@@ -127,15 +173,8 @@ func TestPostgresWallet(t *testing.T) {
 	expectResponse(t, deposit(handler, a, depositKey, 1), 409, "idempotency_conflict")
 	expectResponse(t, call(handler, "POST", "/transfers", transferJSON(b, a, 1), depositKey), 409, "idempotency_conflict")
 
-	ceiling := create(t, handler)
-	expectResponse(t, deposit(handler, ceiling, newKey(t), maxPaise), 200, "")
-	expectResponse(t, deposit(handler, ceiling, newKey(t), 1), 409, "balance_limit_exceeded")
-	expectResponse(t, call(handler, "POST", "/transfers", transferJSON(b, ceiling, 1), newKey(t)), 409, "balance_limit_exceeded")
-	requireBalance(t, handler, b, 100)
-	requireBalance(t, handler, ceiling, maxPaise)
-
 	duplicateKey := newKey(t)
-	receipts := make([]*httptest.ResponseRecorder, 16)
+	receipts := make([]*httptest.ResponseRecorder, duplicateCount)
 	parallel(len(receipts), func(index int) {
 		receipts[index] = deposit(handler, a, duplicateKey, 100)
 	})
@@ -147,7 +186,7 @@ func TestPostgresWallet(t *testing.T) {
 	}
 	requireBalance(t, handler, a, 100)
 
-	keys := make([]string, 20)
+	keys := make([]string, oppositeCount)
 	for index := range keys {
 		keys[index] = newKey(t)
 	}
@@ -164,6 +203,22 @@ func TestPostgresWallet(t *testing.T) {
 	}
 	requireBalance(t, handler, a, 100)
 	requireBalance(t, handler, b, 100)
+
+	duplicateTransferKey := newKey(t)
+	duplicateTransferBody := transferJSON(a, b, 7)
+	duplicates := make([]*httptest.ResponseRecorder, duplicateCount)
+	parallel(len(duplicates), func(index int) {
+		duplicates[index] = call(handler, "POST", "/transfers", duplicateTransferBody, duplicateTransferKey)
+	})
+	for _, response := range duplicates {
+		expectResponse(t, response, 200, "")
+		if response.Body.String() != duplicates[0].Body.String() {
+			t.Fatal("concurrent duplicate transfers produced distinct receipts")
+		}
+	}
+	requireBalance(t, handler, a, 93)
+	requireBalance(t, handler, b, 107)
+	expectResponse(t, call(handler, "POST", "/transfers", transferJSON(a, b, 8), duplicateTransferKey), 409, "idempotency_conflict")
 
 	// The two transfers are individually affordable, but at most one can succeed.
 	source, firstRecipient, secondRecipient := create(t, handler), create(t, handler), create(t, handler)
@@ -188,38 +243,18 @@ func TestPostgresWallet(t *testing.T) {
 	requireBalance(t, handler, recipients[winner], 80_000)
 	requireBalance(t, handler, recipients[1-winner], 0)
 
-	// Reject the credit after the sender update, in this test schema only.
-	_, err = pool.Exec(ctx, `CREATE FUNCTION reject_credit() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN RAISE EXCEPTION 'integration test failure after debit'; END $$;
-		CREATE TRIGGER fail_credit BEFORE UPDATE ON accounts FOR EACH ROW
-		WHEN (new.balance_paise > old.balance_paise) EXECUTE FUNCTION reject_credit();`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rollbackKey := newKey(t)
-	rollbackBody := transferJSON(a, b, 17)
-	expectResponse(t, call(handler, "POST", "/transfers", rollbackBody, rollbackKey), 500, "internal_error")
-	requireBalance(t, handler, a, 100)
-	requireBalance(t, handler, b, 100)
-	if _, err := pool.Exec(ctx, "DROP TRIGGER fail_credit ON accounts"); err != nil {
-		t.Fatal(err)
-	}
-	// Send the operation, discard its body, then retry from a fresh app pool.
-	expectResponse(t, call(handler, "POST", "/transfers", rollbackBody, rollbackKey), 200, "")
-	pool.Close()
-	reopened := open()
-	defer reopened.Close()
-	handler = routes(reopened)
-	requireBalance(t, handler, a, 83)
-	requireBalance(t, handler, b, 117)
-	replayed := call(handler, "POST", "/transfers", transferJSON(a, b, 100), transferKey)
-	expectResponse(t, replayed, 200, "")
-	if replayed.Body.String() != transfer.Body.String() {
-		t.Fatal("restart changed the original transfer receipt")
-	}
-	expectResponse(t, call(handler, "POST", "/transfers", rollbackBody, rollbackKey), 200, "")
-	requireBalance(t, handler, a, 83)
-	requireBalance(t, handler, b, 117)
+	return walletFixture{a, b, transferKey, transfer.Body.String()}
+}
+
+func checkWalletCeiling(t *testing.T, handler http.Handler) {
+	t.Helper()
+	sender, ceiling := create(t, handler), create(t, handler)
+	expectResponse(t, deposit(handler, sender, newKey(t), 1), 200, "")
+	expectResponse(t, deposit(handler, ceiling, newKey(t), maxPaise), 200, "")
+	expectResponse(t, deposit(handler, ceiling, newKey(t), 1), 409, "balance_limit_exceeded")
+	expectResponse(t, call(handler, "POST", "/transfers", transferJSON(sender, ceiling, 1), newKey(t)), 409, "balance_limit_exceeded")
+	requireBalance(t, handler, sender, 1)
+	requireBalance(t, handler, ceiling, maxPaise)
 }
 
 func parallel(count int, run func(int)) {

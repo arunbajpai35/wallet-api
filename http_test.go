@@ -46,7 +46,11 @@ func expectResponse(t *testing.T, response *httptest.ResponseRecorder, status in
 }
 
 func TestHTTPValidation(t *testing.T) {
-	handler := routes(nil)
+	checkHTTPValidation(t, routes(nil))
+}
+
+func checkHTTPValidation(t *testing.T, handler http.Handler) {
+	t.Helper()
 	deposit := "/accounts/" + testID + "/deposits"
 	for _, test := range []struct {
 		name, method, path, body, code string
@@ -65,6 +69,7 @@ func TestHTTPValidation(t *testing.T) {
 		{"above cap", "POST", deposit, `{"amount_paise":9007199254740992}`, "invalid_amount", 400, []string{testKey}},
 		{"overflow", "POST", deposit, `{"amount_paise":9223372036854775808}`, "invalid_amount", 400, []string{testKey}},
 		{"duplicate field", "POST", deposit, `{"amount_paise":1,"amount_paise":2}`, "invalid_request", 400, []string{testKey}},
+		{"malformed JSON", "POST", deposit, `{"amount_paise":`, "invalid_request", 400, []string{testKey}},
 		{"trailing JSON", "POST", deposit, `{"amount_paise":1} {}`, "invalid_request", 400, []string{testKey}},
 		{"unknown field", "POST", deposit, `{"amount_paise":1,"extra":0}`, "invalid_request", 400, []string{testKey}},
 		{"oversize body", "POST", deposit, strings.Repeat(" ", maxBodyBytes+1), "body_too_large", 413, []string{testKey}},
@@ -80,7 +85,11 @@ func TestHTTPValidation(t *testing.T) {
 }
 
 func TestHTTPRoutingAndMediaType(t *testing.T) {
-	handler := routes(nil)
+	checkHTTPRoutingAndMediaType(t, routes(nil))
+}
+
+func checkHTTPRoutingAndMediaType(t *testing.T, handler http.Handler) {
+	t.Helper()
 	expectResponse(t, call(handler, "GET", "/health", ""), 200, "")
 	response := call(handler, "PUT", "/health", "")
 	expectResponse(t, response, 405, "method_not_allowed")
