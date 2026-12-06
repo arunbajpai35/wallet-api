@@ -23,3 +23,9 @@ Use these defaults for projects in this workspace. Follow each project's convent
 - Define success in observable terms. Exercise the changed behavior through its normal entry point and run the relevant project checks. For a bug fix, reproduce the failure where practical and add a regression test when existing coverage would miss it.
 - Keep handoffs in the conversation for small tasks. For work that spans sessions, keep a short local task note with decisions, current state, checks run, and the next step. Keep personal notes out of commits and omit credentials and private data.
 - Finish with what changed, what was verified, and any remaining uncertainty.
+
+## Publishing personal repositories
+
+- Treat repositories under `~/project` as personal. Use the folder-scoped Git identity, SSH configuration, and signing settings selected by Git's `includeIf` rules. Keep office defaults intact and use the shared configuration across repositories in this folder.
+- Take the expected personal GitHub owner from `git config --get github.user` or a login Arun has confirmed. Explicitly select the personal GitHub CLI credential and verify that `gh api user` returns the expected login. The active GitHub CLI login alone is insufficient to identify the intended owner. Keep credentials out of logs and command output.
+- When Arun asks to publish, verify the target owner and repository and inspect any existing origin and every effective push URL. Reuse a correct origin and stop on any conflict. Use `gh` to create a missing repository under the personal owner, private unless Arun requests public visibility. Set an SSH origin if absent and verify every push URL points to the intended personal repository. Check that SSH authenticates as the expected login using the same effective host and key settings as Git. Push the current intended branch and confirm its remote commit matches the local commit.
