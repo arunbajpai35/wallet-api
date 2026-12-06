@@ -6,6 +6,8 @@ A Go HTTP API backed by PostgreSQL for creating accounts, depositing test funds,
 
 The API runs in Singapore on Render Free (Docker) with Neon Free PostgreSQL. The first request after inactivity can take about a minute. [API base URL](https://wallet-api-110t.onrender.com) · [Health check](https://wallet-api-110t.onrender.com/health)
 
+The demo uses fictional funds and has no authentication. Anyone who knows an account ID can read its balance, deposit test funds, or transfer from it. Before handling real funds, require authentication and verify account ownership before debiting an account.
+
 From this checkout, run the smoke test with `curl`, `jq`, and `uuidgen` installed. It creates two synthetic accounts funded with test paise.
 
 ```sh
@@ -115,11 +117,3 @@ TEST_DATABASE_URL='postgres://wallet:wallet-local@127.0.0.1:54329/wallet?sslmode
 Use a disposable PostgreSQL database with a role that can create schemas. The integration suite creates and drops its own randomly named schema. With `TEST_DATABASE_URL` set, a connection or permission failure fails the test. Coverage includes simultaneous duplicate requests, concurrent overspend, opposite-direction transfers, exact-balance transfer, bounds, reuse of a failed key, rollback after a debit, and replay after reopening the service's database pool.
 
 Docker Compose built and started the API and PostgreSQL 17 locally. The full Go test suite passed under the race detector, including the PostgreSQL integration test. The curl smoke check passed and confirmed balances of 70,000 and 80,000 paise after the rejected overspend. Recovery coverage verifies durable balances and receipts after reopening the application's database pool. Crash recovery for the API process or database remains untested.
-
-## Deploy your own $0 demo
-
-1. Create a [Neon Free project](https://neon.com/pricing). Copy the direct connection string with TLS enabled and retain its SSL and channel binding parameters. Use a dedicated database for the demo.
-2. Create a [Render Free web service](https://render.com/docs/free) from this repository and choose Docker. Set `DATABASE_URL` as a secret environment variable in Render. Render supplies `PORT`. Use `/health` as the health check and the included `onrender.com` URL.
-3. Use a workspace without a payment method, keep both services on their Free plans, and skip paid add-ons. Render sleeps after inactivity and can take about a minute to wake. Neon compute has monthly limits. Store data in Neon because the Render service filesystem is ephemeral. The `/health` endpoint does not ping Neon.
-
-The public demo uses fictional balances. Anyone with access to the service can create and fund accounts and transfer between accounts they know. Before handling real money, first add authenticated identities and enforce ownership on every debit and balance read. A production wallet also needs deposits triggered by verified payment settlement, rate limits, an immutable ledger and reconciliation, audited migrations, backups with tested restore, and operational monitoring.
