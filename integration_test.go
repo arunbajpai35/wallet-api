@@ -96,6 +96,8 @@ func TestPostgresWallet(t *testing.T) {
 	a, b := wallet.sender, wallet.receiver
 
 	checkWalletCeiling(t, handler)
+	t.Run("store UUIDs", func(t *testing.T) { checkStoreUUIDs(t, ctx, pool, handler) })
+	t.Run("concurrent conservation", func(t *testing.T) { checkConcurrentConservation(t, handler) })
 
 	// Reject the credit after the sender update, in this test schema only.
 	_, err = pool.Exec(ctx, `CREATE FUNCTION reject_credit() RETURNS trigger LANGUAGE plpgsql AS $$

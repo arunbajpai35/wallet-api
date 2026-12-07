@@ -87,7 +87,7 @@ DATABASE_URL='postgres://wallet:your-password@localhost:5432/wallet?sslmode=disa
 
 Send `Content-Type: application/json` with a nonempty body. Bodies are limited to 8 KiB. Amounts must be JSON integers between 1 and 9,007,199,254,740,991 inclusive. That same ceiling on each balance keeps the full value exact in standard JavaScript JSON clients. A transfer may spend the entire sender balance. Sender and receiver must differ.
 
-Deposits and transfers require one client-generated UUID in `Idempotency-Key`. Generate a new key for each intended operation. Retry the same operation with the same key after a timeout, a lost response, or a `503`. A successful replay returns the original transaction ID and balances at the time of the operation, even after subsequent writes. UUID casing, JSON field order, and object whitespace do not affect the comparison. Changing any valid operation field or endpoint while reusing a successful key yields `409`. A failed operation leaves its key reusable. Account creation has no idempotency contract.
+Deposits and transfers require one client-generated UUID in `Idempotency-Key`. Generate a new key for each intended operation. Retry the same operation with the same key after a timeout, a lost response, or a `503`. A successful replay returns the original transaction ID and balances at the time of the operation, even after subsequent writes. UUID casing, JSON field order, and object whitespace do not affect the comparison. Changing any valid operation field or endpoint while reusing a successful key yields `409`. A definitively rejected operation leaves a previously unused key reusable. Account creation has no idempotency contract.
 
 Errors use `{"error":{"code":"...","message":"..."}}`.
 
@@ -104,7 +104,7 @@ Errors use `{"error":{"code":"...","message":"..."}}`.
 
 ## Correctness and tests
 
-A PostgreSQL transaction locks the idempotency key and checks for a receipt before changing balances. It locks account rows in UUID order, checks funds and the balance ceiling, then writes balances and the receipt before committing. The receipt's primary key covers both write endpoints. Database constraints enforce bounded balances, positive amounts, and unique transaction IDs. An ambiguous commit returns `503 outcome_unknown`. Retrying with the same key can safely establish whether the first attempt committed.
+A PostgreSQL transaction locks the idempotency key and checks for a receipt before changing balances. It locks account rows in UUID order, checks funds and the balance ceiling, then writes balances and the receipt before committing. The receipt's primary key covers both write endpoints. Database constraints enforce bounded balances, positive amounts, and unique transaction IDs. An ambiguous commit returns `503 outcome_unknown`. Retrying the same operation with the same key can safely obtain a final outcome. A successful retry can replay a stored receipt or complete the operation once if no receipt exists.
 
 ```sh
 go test ./...
@@ -114,6 +114,6 @@ TEST_DATABASE_URL='postgres://wallet:wallet-local@127.0.0.1:54329/wallet?sslmode
   go test -race -count=1 -v ./...
 ```
 
-Use a disposable PostgreSQL database with a role that can create schemas. The integration suite creates and drops its own randomly named schema. With `TEST_DATABASE_URL` set, a connection or permission failure fails the test. Coverage includes simultaneous duplicate requests, concurrent overspend, opposite-direction transfers, exact-balance transfer, bounds, reuse of a failed key, rollback after a debit, and replay after reopening the service's database pool.
+Use a disposable PostgreSQL database with a role that can create schemas. The integration suite creates and drops its own randomly named schema. With `TEST_DATABASE_URL` set, a connection or permission failure fails the test. Coverage includes simultaneous duplicate requests, concurrent overspend, opposite-direction transfers, exact-balance transfer, bounds, reuse of a failed key, rollback after a debit, replay after reopening the service's database pool, mixed deposit and transfer conservation, and concurrent conflicting payloads under one key. Store tests cover UUID normalization with funded accounts, malformed operations, and conservative commit error classification.
 
-Docker Compose built and started the API and PostgreSQL 17 locally. The full Go test suite passed under the race detector, including the PostgreSQL integration test. The curl smoke check passed and confirmed balances of 70,000 and 80,000 paise after the rejected overspend. Recovery coverage verifies durable balances and receipts after reopening the application's database pool. Crash recovery for the API process or database remains untested.
+Before the store fixes, Docker Compose built and started the API and PostgreSQL 17 locally. The then-current Go suite passed under the race detector, including PostgreSQL integration, and the curl smoke check confirmed balances of 70,000 and 80,000 paise after the rejected overspend. Recovery coverage verifies durable balances and receipts after reopening the application's database pool. Crash recovery and actual loss of a commit acknowledgement remain untested.

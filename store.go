@@ -18,11 +18,12 @@ var schema string
 const maxPaise int64 = 1<<53 - 1
 
 var (
-	errMissing  = errors.New("account not found")
-	errFunds    = errors.New("insufficient funds")
-	errLimit    = errors.New("balance limit exceeded")
-	errConflict = errors.New("idempotency key already used for a different operation")
-	errCommit   = errors.New("commit outcome unknown")
+	errMissing   = errors.New("account not found")
+	errFunds     = errors.New("insufficient funds")
+	errLimit     = errors.New("balance limit exceeded")
+	errConflict  = errors.New("idempotency key already used for a different operation")
+	errCommit    = errors.New("commit outcome unknown")
+	errOperation = errors.New("invalid money operation")
 )
 
 type operation struct {
@@ -50,6 +51,25 @@ func prepareDB(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func moveMoney(ctx context.Context, pool *pgxpool.Pool, key string, op operation) (receipt, error) {
+	key = normalizeUUID(key)
+	op.account = normalizeUUID(op.account)
+	if key == "" || op.account == "" || op.amount < 1 || op.amount > maxPaise {
+		return receipt{}, errOperation
+	}
+	switch op.kind {
+	case "deposit":
+		if op.receiver != "" {
+			return receipt{}, errOperation
+		}
+	case "transfer":
+		op.receiver = normalizeUUID(op.receiver)
+		if op.receiver == "" || op.receiver == op.account {
+			return receipt{}, errOperation
+		}
+	default:
+		return receipt{}, errOperation
+	}
+
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return receipt{}, err
@@ -98,12 +118,14 @@ func moveMoney(ctx context.Context, pool *pgxpool.Pool, key string, op operation
 	if err != nil {
 		return receipt{}, err
 	}
-	if len(locked) != len(ids) {
-		return receipt{}, errMissing
-	}
 	balance := make(map[string]int64, len(locked))
 	for _, account := range locked {
 		balance[account.ID] = account.Balance
+	}
+	for _, id := range ids {
+		if _, exists := balance[id]; !exists {
+			return receipt{}, errMissing
+		}
 	}
 
 	creditAccount := op.account
@@ -141,13 +163,22 @@ func moveMoney(ctx context.Context, pool *pgxpool.Pool, key string, op operation
 		return receipt{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
-		var postgresError *pgconn.PgError
-		if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) ||
-			(errors.As(err, &postgresError) && postgresError.Severity == "ERROR" &&
-				postgresError.Code != "40003" && postgresError.Code != "08007") {
-			return receipt{}, err
-		}
-		return receipt{}, fmt.Errorf("%w: %w", errCommit, err)
+		return receipt{}, classifyCommitError(err)
 	}
 	return result, nil
+}
+
+func classifyCommitError(err error) error {
+	if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) {
+		return err
+	}
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) {
+		// These PostgreSQL errors explicitly report a transaction rollback.
+		switch postgresError.Code {
+		case "40001", "40P01":
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %w", errCommit, err)
 }
